@@ -1,0 +1,40 @@
+name: Promote digests
+description: >
+  Opens a pull request in GhaziAlibi/infra-k3s that sets an application's image digests in
+  applications/<app>/<environment>/kustomization.yaml. With merge=true it waits for the pull
+  request checks and merges it (STAGING); otherwise a human merges it (PRODUCTION).
+inputs:
+  token: { required: true, description: GitHub App installation token for infra-k3s (release-bot-token) }
+  bot-name: { required: true, description: Git author name }
+  bot-email: { required: true, description: Git author email }
+  app: { required: true, description: 'Application id: the folder under applications/ in infra-k3s' }
+  environment: { required: true, description: staging or production }
+  images: { required: true, description: 'One "<image>=<sha256:digest>" per line' }
+  image-pattern:
+    required: true
+    description: 'Bash regular expression every image name must match, e.g. ^ghcr\.io/<owner>/<app>-[a-z-]+$'
+  merge: { required: false, default: 'false', description: "'true' to merge after the checks pass" }
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        repository: GhaziAlibi/infra-k3s
+        token: ${{ inputs.token }}
+        path: infra-k3s
+        persist-credentials: true
+
+    - shell: bash
+      working-directory: infra-k3s
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        BOT_NAME: ${{ inputs.bot-name }}
+        BOT_EMAIL: ${{ inputs.bot-email }}
+        APP: ${{ inputs.app }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        IMAGES: ${{ inputs.images }}
+        IMAGE_PATTERN: ${{ inputs.image-pattern }}
+        MERGE: ${{ inputs.merge }}
+        SOURCE_REPOSITORY: ${{ github.repository }}
+        SHA: ${{ github.sha }}
+      run: '"$GITHUB_ACTION_PATH/promote.sh"'

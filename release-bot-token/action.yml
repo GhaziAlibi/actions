@@ -1,0 +1,56 @@
+name: Release bot token
+description: >
+  Gets the release GitHub App credentials from Vaultic (platform/release-bot/main) through
+  GitHub OIDC, then mints a short-lived installation token limited to GhaziAlibi/infra-k3s.
+  The job needs `permissions: id-token: write`, and the platform-github provider must have a trust
+  rule for the calling repository.
+inputs:
+  vaultic-provider:
+    description: Vaultic workload-identity provider slug
+    required: false
+    default: platform-github
+outputs:
+  token:
+    value: ${{ steps.token.outputs.token }}
+  name:
+    value: ${{ steps.identity.outputs.name }}
+  email:
+    value: ${{ steps.identity.outputs.email }}
+runs:
+  using: composite
+  steps:
+    - name: Fetch the GitHub App credentials from Vaultic
+      id: creds
+      shell: bash
+      env:
+        VAULTIC_WORKLOAD_PROVIDER: ${{ inputs.vaultic-provider }}
+      run: |
+        npm install -g --silent @vaultic-dev/cli@0.1.12
+        dir="$(mktemp -d)"
+        printf 'version: 1\nworkspace: platform\nproject: release-bot\ndefault_environment: main\n' > "$dir/.vaultic.yaml"
+        json="$(cd "$dir" && vaultic export --env main --format json)"
+        rm -rf "$dir"
+        client_id="$(jq -r .GH_APP_CLIENT_ID <<<"$json")"
+        key="$(jq -r .GH_APP_PRIVATE_KEY <<<"$json")"
+        while IFS= read -r line; do [ -n "$line" ] && echo "::add-mask::$line"; done <<<"$key"
+        echo "client-id=$client_id" >> "$GITHUB_OUTPUT"
+        { echo "private-key<<__KEY__"; echo "$key"; echo "__KEY__"; } >> "$GITHUB_OUTPUT"
+
+    - id: token
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        client-id: ${{ steps.creds.outputs.client-id }}
+        private-key: ${{ steps.creds.outputs.private-key }}
+        owner: GhaziAlibi
+        repositories: infra-k3s
+
+    - name: Bot git identity
+      id: identity
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.token.outputs.token }}
+        SLUG: ${{ steps.token.outputs.app-slug }}
+      run: |
+        id="$(gh api "/users/${SLUG}[bot]" --jq .id)"
+        echo "name=${SLUG}[bot]" >> "$GITHUB_OUTPUT"
+        echo "email=${id}+${SLUG}[bot]@users.noreply.github.com" >> "$GITHUB_OUTPUT"
