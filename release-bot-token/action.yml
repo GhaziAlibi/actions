@@ -1,20 +1,28 @@
-name: Release bot token
+name: GitHub App token from Vaultic
 description: >
-  Gets the release GitHub App credentials from Vaultic (platform/release-bot/main) through
-  GitHub OIDC, then mints a short-lived installation token limited to GhaziAlibi/infra-k3s.
-  The job needs `permissions: id-token: write`, and the platform-github provider must have a trust
-  rule for the calling repository.
+  Reads a GitHub App's credentials from Vaultic, signing in with the job's GitHub OIDC token
+  (workload identity, no stored secret), then mints a short-lived installation token limited to
+  the repositories given. The job needs `permissions: id-token: write`, and the Vaultic provider
+  needs a trust rule that matches the calling repository.
 inputs:
-  vaultic-provider:
-    description: Vaultic workload-identity provider slug
-    required: false
-    default: platform-github
+  vaultic-provider: { required: true, description: Vaultic workload-identity provider slug }
+  vaultic-workspace: { required: true, description: Vaultic workspace that holds the credentials }
+  vaultic-project: { required: true, description: Vaultic project that holds the credentials }
+  vaultic-environment: { required: false, default: main, description: Vaultic environment }
+  vaultic-cli-version: { required: false, default: 0.1.12, description: '@vaultic-dev/cli version' }
+  client-id-key: { required: false, default: GH_APP_CLIENT_ID, description: Secret holding the App's client ID }
+  private-key-key: { required: false, default: GH_APP_PRIVATE_KEY, description: Secret holding the App's private key (PEM) }
+  owner: { required: false, default: '', description: Owner of the repositories (default the calling repository's owner) }
+  repositories: { required: true, description: 'Repositories the token may use, comma or newline separated (names without owner)' }
 outputs:
   token:
+    description: Installation token (expires after an hour)
     value: ${{ steps.token.outputs.token }}
   name:
+    description: Git author name of the App's bot user
     value: ${{ steps.identity.outputs.name }}
   email:
+    description: Git author email of the App's bot user
     value: ${{ steps.identity.outputs.email }}
 runs:
   using: composite
@@ -24,14 +32,27 @@ runs:
       shell: bash
       env:
         VAULTIC_WORKLOAD_PROVIDER: ${{ inputs.vaultic-provider }}
+        WORKSPACE: ${{ inputs.vaultic-workspace }}
+        PROJECT: ${{ inputs.vaultic-project }}
+        ENVIRONMENT: ${{ inputs.vaultic-environment }}
+        CLI_VERSION: ${{ inputs.vaultic-cli-version }}
+        CLIENT_ID_KEY: ${{ inputs.client-id-key }}
+        PRIVATE_KEY_KEY: ${{ inputs.private-key-key }}
       run: |
-        npm install -g --silent @vaultic-dev/cli@0.1.12
+        set -euo pipefail
+        for v in VAULTIC_WORKLOAD_PROVIDER WORKSPACE PROJECT ENVIRONMENT; do
+          [[ "${!v}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || { echo "::error::invalid $v: ${!v}"; exit 1; }
+        done
+        [[ "$CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::invalid vaultic-cli-version: $CLI_VERSION"; exit 1; }
+        npm install -g --silent "@vaultic-dev/cli@$CLI_VERSION"
         dir="$(mktemp -d)"
-        printf 'version: 1\nworkspace: platform\nproject: release-bot\ndefault_environment: main\n' > "$dir/.vaultic.yaml"
-        json="$(cd "$dir" && vaultic export --env main --format json)"
+        printf 'version: 1\nworkspace: %s\nproject: %s\ndefault_environment: %s\n' "$WORKSPACE" "$PROJECT" "$ENVIRONMENT" > "$dir/.vaultic.yaml"
+        json="$(cd "$dir" && vaultic export --env "$ENVIRONMENT" --format json)"
         rm -rf "$dir"
-        client_id="$(jq -r .GH_APP_CLIENT_ID <<<"$json")"
-        key="$(jq -r .GH_APP_PRIVATE_KEY <<<"$json")"
+        client_id="$(jq -r --arg k "$CLIENT_ID_KEY" '.[$k] // empty' <<<"$json")"
+        key="$(jq -r --arg k "$PRIVATE_KEY_KEY" '.[$k] // empty' <<<"$json")"
+        [ -n "$client_id" ] || { echo "::error::$CLIENT_ID_KEY is not in $WORKSPACE/$PROJECT/$ENVIRONMENT"; exit 1; }
+        [ -n "$key" ] || { echo "::error::$PRIVATE_KEY_KEY is not in $WORKSPACE/$PROJECT/$ENVIRONMENT"; exit 1; }
         while IFS= read -r line; do [ -n "$line" ] && echo "::add-mask::$line"; done <<<"$key"
         echo "client-id=$client_id" >> "$GITHUB_OUTPUT"
         { echo "private-key<<__KEY__"; echo "$key"; echo "__KEY__"; } >> "$GITHUB_OUTPUT"
@@ -41,8 +62,8 @@ runs:
       with:
         client-id: ${{ steps.creds.outputs.client-id }}
         private-key: ${{ steps.creds.outputs.private-key }}
-        owner: GhaziAlibi
-        repositories: infra-k3s
+        owner: ${{ inputs.owner || github.repository_owner }}
+        repositories: ${{ inputs.repositories }}
 
     - name: Bot git identity
       id: identity
@@ -51,6 +72,7 @@ runs:
         GH_TOKEN: ${{ steps.token.outputs.token }}
         SLUG: ${{ steps.token.outputs.app-slug }}
       run: |
+        set -euo pipefail
         id="$(gh api "/users/${SLUG}[bot]" --jq .id)"
         echo "name=${SLUG}[bot]" >> "$GITHUB_OUTPUT"
         echo "email=${id}+${SLUG}[bot]@users.noreply.github.com" >> "$GITHUB_OUTPUT"

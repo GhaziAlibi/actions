@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for promote/promote.sh against a throwaway infra-k3s repository and a stubbed `gh`.
+# Tests for promote/promote.sh against a throwaway GitOps repository and a stubbed `gh`.
 # Needs bash, git, jq and yq (mikefarah). Run: tests/promote.test.sh
 set -euo pipefail
 
@@ -20,7 +20,7 @@ cat >"$tmp/bin/gh" <<'EOF'
 echo "gh $*" >>"$GH_LOG"
 case "$1 $2" in
   "pr list") printf '%s' "${GH_EXISTING_PR:-}" ;;
-  "pr create") echo "https://github.com/GhaziAlibi/infra-k3s/pull/999" ;;
+  "pr create") echo "https://github.com/acme/gitops/pull/999" ;;
   "pr merge") ;;
   "api "*) cat "$GH_CHECK_RUNS" ;;
   *) echo "unexpected gh call: $*" >&2; exit 2 ;;
@@ -28,7 +28,7 @@ esac
 EOF
 chmod +x "$tmp/bin/gh"
 
-# A fresh infra-k3s clone with application "shop" (staging and production)
+# A fresh GitOps clone with application "shop" (staging and production)
 setup() {
   rm -rf "$tmp/origin.git" "$tmp/work"
   git init -q --bare -b main "$tmp/origin.git"
@@ -52,6 +52,7 @@ run() {
   set +e
   out="$(cd "$tmp/work" && env PATH="$tmp/bin:$PATH" GH_LOG="$tmp/gh.log" GH_CHECK_RUNS="$tmp/checks.json" \
     GITHUB_STEP_SUMMARY="$tmp/summary" PROMOTE_CHECK_ATTEMPTS=2 PROMOTE_CHECK_INTERVAL=0 \
+    TARGET=acme/gitops BASE=main PATH_TEMPLATE="applications/{app}/{environment}/kustomization.yaml" \
     APP=shop ENVIRONMENT=production MERGE=false IMAGE_PATTERN='^ghcr\.io/acme/shop-[a-z-]+$' \
     SOURCE_REPOSITORY=acme/shop SHA="$sha" BOT_NAME=bot BOT_EMAIL=bot@example.com \
     IMAGES="$images" "$@" "$promote" 2>&1)"
@@ -75,12 +76,12 @@ check "new digests: images sorted, both set" test \
   = "[{\"name\":\"ghcr.io/acme/shop-app\",\"digest\":\"$d2\"},{\"name\":\"ghcr.io/acme/shop-web\",\"digest\":\"$d2\"}]"
 check "new digests: staging untouched" test \
   "$(git -C "$tmp/origin.git" show shop/production-0123456789ab:applications/shop/staging/kustomization.yaml | yq '.images[0].digest')" = "$d1"
-check "new digests: pull request opened" logged "pr create --repo GhaziAlibi/infra-k3s --base main --head shop/production-0123456789ab --title shop: deploy 0123456789ab to production"
+check "new digests: pull request opened" logged "pr create --repo acme/gitops --base main --head shop/production-0123456789ab --title shop: deploy 0123456789ab to production"
 check "new digests: body names the source" logged "Images built from acme/shop@$sha"
 check "new digests: not merged" bash -c "! grep -q 'pr merge' '$tmp/gh.log'"
 
 setup
-run "ghcr.io/acme/shop-app=$d2" GH_EXISTING_PR="https://github.com/GhaziAlibi/infra-k3s/pull/5"
+run "ghcr.io/acme/shop-app=$d2" GH_EXISTING_PR="https://github.com/acme/gitops/pull/5"
 check "re-run: reuses the open pull request" bash -c "[ $status -eq 0 ] && ! grep -q 'pr create' '$tmp/gh.log'"
 
 setup
@@ -106,8 +107,23 @@ run "ghcr.io/acme/shop-app=$d2" APP="../shop"
 check "bad app: refused" bash -c "[ $status -eq 1 ] && grep -q 'invalid app' <<<'$out'"
 
 setup
-run "ghcr.io/acme/shop-app=$d2" ENVIRONMENT=dev
+run "ghcr.io/acme/shop-app=$d2" ENVIRONMENT=Dev
 check "bad environment: refused" bash -c "[ $status -eq 1 ] && grep -q 'invalid environment' <<<'$out'"
+
+setup
+run "ghcr.io/acme/shop-app=$d2" TARGET="acme/gitops --web"
+check "bad repository: refused" bash -c "[ $status -eq 1 ] && grep -q 'invalid repository' <<<'$out'"
+
+setup
+run "ghcr.io/acme/shop-app=$d2" PATH_TEMPLATE="../{app}/kustomization.yaml"
+check "path leaving the repository: refused" bash -c "[ $status -eq 1 ] && grep -q 'invalid path' <<<'$out'"
+
+setup
+mkdir -p "$tmp/work/clusters/one/shop-qa"
+printf 'images: []\n' >"$tmp/work/clusters/one/shop-qa/kustomization.yaml"
+git -C "$tmp/work" add -A && git -C "$tmp/work" -c user.name=t -c user.email=t@t commit -qm qa && git -C "$tmp/work" push -q origin main
+run "ghcr.io/acme/shop-app=$d2" ENVIRONMENT=qa BASE=main PATH_TEMPLATE="clusters/one/{app}-{environment}/kustomization.yaml"
+check "custom path and environment: branch pushed with the digest" bash -c "[ $status -eq 0 ] && git -C '$tmp/origin.git' show shop/qa-0123456789ab:clusters/one/shop-qa/kustomization.yaml | grep -q '$d2'"
 
 setup
 run "ghcr.io/acme/new-app=$d2" APP=new IMAGE_PATTERN='^ghcr\.io/acme/new-app$'
@@ -116,7 +132,7 @@ check "missing overlay: fails and prints the digest" bash -c "[ $status -eq 1 ] 
 setup
 echo '[{"name":"validate","status":"completed","conclusion":"success"}]' >"$tmp/checks.json"
 run "ghcr.io/acme/shop-app=$d2" ENVIRONMENT=staging MERGE=true
-check "merge, checks pass: merged" bash -c "[ $status -eq 0 ] && grep -q 'pr merge https://github.com/GhaziAlibi/infra-k3s/pull/999 --repo GhaziAlibi/infra-k3s --squash --delete-branch' '$tmp/gh.log'"
+check "merge, checks pass: merged" bash -c "[ $status -eq 0 ] && grep -q 'pr merge https://github.com/acme/gitops/pull/999 --repo acme/gitops --squash --delete-branch' '$tmp/gh.log'"
 
 setup
 echo '[{"name":"validate","status":"completed","conclusion":"failure"}]' >"$tmp/checks.json"

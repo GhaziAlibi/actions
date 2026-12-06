@@ -1,35 +1,45 @@
 name: Promote digests
 description: >
-  Opens a pull request in GhaziAlibi/infra-k3s that sets an application's image digests in
-  applications/<app>/<environment>/kustomization.yaml. With merge=true it waits for the pull
-  request checks and merges it (STAGING); otherwise a human merges it (PRODUCTION).
+  GitOps promotion: sets an application's image digests in a kustomization.yaml of a GitOps
+  repository and opens a pull request. With merge=true it waits for the pull request's checks and
+  merges it (for example STAGING); otherwise a human merges it (for example PRODUCTION).
 inputs:
-  token: { required: true, description: GitHub App installation token for infra-k3s (release-bot-token) }
+  token: { required: true, description: Token that can push branches and open pull requests in the GitOps repository }
   bot-name: { required: true, description: Git author name }
   bot-email: { required: true, description: Git author email }
-  app: { required: true, description: 'Application id: the folder under applications/ in infra-k3s' }
-  environment: { required: true, description: staging or production }
+  repository: { required: true, description: 'GitOps repository, owner/name' }
+  base: { required: false, default: main, description: Branch of the GitOps repository to change }
+  path:
+    required: false
+    default: 'applications/{app}/{environment}/kustomization.yaml'
+    description: 'kustomization.yaml to change; {app} and {environment} are replaced'
+  app: { required: true, description: 'Application id (lowercase letters, digits, dashes)' }
+  environment: { required: true, description: 'Environment id (lowercase letters, digits, dashes), e.g. staging' }
   images: { required: true, description: 'One "<image>=<sha256:digest>" per line' }
   image-pattern:
     required: true
-    description: 'Bash regular expression every image name must match, e.g. ^ghcr\.io/<owner>/<app>-[a-z-]+$'
+    description: 'Bash regular expression every image name must match, e.g. ^ghcr\.io/acme/shop-[a-z-]+$'
   merge: { required: false, default: 'false', description: "'true' to merge after the checks pass" }
 runs:
   using: composite
   steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
-        repository: GhaziAlibi/infra-k3s
+        repository: ${{ inputs.repository }}
+        ref: ${{ inputs.base }}
         token: ${{ inputs.token }}
-        path: infra-k3s
+        path: .promote-gitops
         persist-credentials: true
 
     - shell: bash
-      working-directory: infra-k3s
+      working-directory: .promote-gitops
       env:
         GH_TOKEN: ${{ inputs.token }}
         BOT_NAME: ${{ inputs.bot-name }}
         BOT_EMAIL: ${{ inputs.bot-email }}
+        TARGET: ${{ inputs.repository }}
+        BASE: ${{ inputs.base }}
+        PATH_TEMPLATE: ${{ inputs.path }}
         APP: ${{ inputs.app }}
         ENVIRONMENT: ${{ inputs.environment }}
         IMAGES: ${{ inputs.images }}
