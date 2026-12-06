@@ -8,7 +8,7 @@ kustomize).
 Pin them by commit SHA:
 
 ```yaml
-- uses: GhaziAlibi/actions/publish-image@<commit sha> # v2.0.0
+- uses: GhaziAlibi/actions/publish-image@<commit sha> # v2.1.0
 ```
 
 | Action | What it does |
@@ -17,9 +17,32 @@ Pin them by commit SHA:
 | `release-bot-token` | Signs in to Vaultic with the job's GitHub OIDC token, reads a GitHub App's client ID and private key, and returns an installation token limited to the repositories given, plus the App bot's git name and email. Needs `id-token: write` and a Vaultic trust rule that matches the calling repository |
 | `promote` | Sets an app's image digests in a `kustomization.yaml` of the GitOps repository and opens a pull request. With `merge: 'true'` it waits for the pull request's checks and merges it; otherwise a human merges it |
 
-## Example
+## Usage
+
+A complete release workflow for an app `shop` (repository `acme/shop`) deployed from the GitOps
+repository `acme/gitops`. Every push to `main` builds the image once, deploys it to STAGING (pull
+request merged as soon as its checks pass), then opens the PRODUCTION pull request with the same
+digest for a human to merge.
+
+`.github/workflows/release.yml` in `acme/shop`:
 
 ```yaml
+name: release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/acme/shop-app
+  GITOPS: acme/gitops
+
 jobs:
   image:
     runs-on: ubuntu-latest
@@ -29,17 +52,19 @@ jobs:
     outputs:
       digest: ${{ steps.publish.outputs.digest }}
     steps:
-      - uses: actions/checkout@<commit sha>
-      - id: publish
-        uses: GhaziAlibi/actions/publish-image@<commit sha> # v2.0.0
+      - uses: actions/checkout@<commit sha> # v7.0.1
         with:
-          image: ghcr.io/acme/shop-app
+          persist-credentials: false
+      - id: publish
+        uses: GhaziAlibi/actions/publish-image@<commit sha> # v2.1.0
+        with:
+          image: ${{ env.IMAGE }}
           context: .
-          version: ${{ github.run_number }}
+          version: build-${{ github.run_number }}
           cache-scope: shop-app
           token: ${{ secrets.GITHUB_TOKEN }}
 
-  deploy-staging:
+  staging:
     needs: image
     runs-on: ubuntu-latest
     permissions:
@@ -47,26 +72,94 @@ jobs:
       id-token: write # GitHub OIDC token for Vaultic
     steps:
       - id: bot
-        uses: GhaziAlibi/actions/release-bot-token@<commit sha> # v2.0.0
+        uses: GhaziAlibi/actions/release-bot-token@<commit sha> # v2.1.0
         with:
           vaultic-provider: acme-github
           vaultic-workspace: acme
           vaultic-project: release-bot
           repositories: gitops
 
-      - uses: GhaziAlibi/actions/promote@<commit sha> # v2.0.0
+      - uses: GhaziAlibi/actions/promote@<commit sha> # v2.1.0
         with:
           token: ${{ steps.bot.outputs.token }}
           bot-name: ${{ steps.bot.outputs.name }}
           bot-email: ${{ steps.bot.outputs.email }}
-          repository: acme/gitops
+          repository: ${{ env.GITOPS }}
           app: shop
           environment: staging
-          merge: 'true'
+          merge: 'true' # wait for the pull request's checks, then merge
           image-pattern: '^ghcr\.io/acme/shop-[a-z-]+$'
           images: |
-            ghcr.io/acme/shop-app=${{ needs.image.outputs.digest }}
+            ${{ env.IMAGE }}=${{ needs.image.outputs.digest }}
+
+  production:
+    needs: [image, staging]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - id: bot
+        uses: GhaziAlibi/actions/release-bot-token@<commit sha> # v2.1.0
+        with:
+          vaultic-provider: acme-github
+          vaultic-workspace: acme
+          vaultic-project: release-bot
+          repositories: gitops
+
+      - uses: GhaziAlibi/actions/promote@<commit sha> # v2.1.0
+        with:
+          token: ${{ steps.bot.outputs.token }}
+          bot-name: ${{ steps.bot.outputs.name }}
+          bot-email: ${{ steps.bot.outputs.email }}
+          repository: ${{ env.GITOPS }}
+          app: shop
+          environment: production
+          merge: 'false' # a human merges it: that merge is the approval
+          image-pattern: '^ghcr\.io/acme/shop-[a-z-]+$'
+          images: |
+            ${{ env.IMAGE }}=${{ needs.image.outputs.digest }}
 ```
+
+A test step against STAGING (smoke tests, a version check) fits between `staging` and
+`production`. Replace each `<commit sha>` with the full commit of the release named in its comment.
+
+### One-time setup
+
+1. **GitOps repository** (`acme/gitops`): one `kustomization.yaml` per app and environment at the
+   `path` (default `applications/<app>/<environment>/kustomization.yaml`), with an `images` list.
+   `promote` replaces that list, and fails while the file does not exist:
+
+   ```yaml
+   resources: [../base]
+   images: [{"name": "ghcr.io/acme/shop-app", "digest": "sha256:<first digest>"}]
+   ```
+
+   With `merge: 'true'`, the GitOps repository needs at least one check on pull requests (for
+   example a workflow that renders and validates the manifests): `promote` waits for the checks
+   and fails when none run.
+2. **GitHub App** installed on the GitOps repository with repository permissions Contents: read
+   and write, Pull requests: read and write, Checks: read. Its client ID and private key go in
+   Vaultic as `GH_APP_CLIENT_ID` and `GH_APP_PRIVATE_KEY` (workspace `acme`, project
+   `release-bot`, environment `main` in the example).
+3. **Vaultic**: a GitHub Actions workload-identity provider (`acme-github`) with a read trust rule
+   for the app repository, for example `repository == acme/shop` and `ref == refs/heads/main`.
+
+No repository secrets or variables are needed in `acme/shop`.
+
+## publish-image
+
+| Input | Default | |
+|---|---|---|
+| `image` | | image name without tag, e.g. `ghcr.io/acme/shop-app` |
+| `context` | | build context |
+| `file` | `<context>/Dockerfile` | |
+| `version` | | tag pushed next to `:sha-<commit>` |
+| `build-args` | | one per line |
+| `cache-scope` | | GitHub Actions cache scope, one per image |
+| `token` | | token that can push to GHCR, e.g. `secrets.GITHUB_TOKEN` |
+
+Output `digest`: the pushed image's `sha256:…` digest.
 
 ## release-bot-token
 
