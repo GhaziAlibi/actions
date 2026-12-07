@@ -1,6 +1,6 @@
 name: Publish image
 description: >
-  Builds one image once, scans it with Trivy (critical, fixable findings fail), then pushes it to
+  Builds one image once, scans it with Grype (critical, fixable findings fail), then pushes it to
   GHCR as :sha-<short commit> and :<version> and returns its digest. Needs `packages: write`.
 inputs:
   image:
@@ -43,12 +43,13 @@ runs:
         cache-to: type=gha,mode=max,scope=${{ inputs.cache-scope }}
 
     - name: Scan
-      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
       with:
-        image-ref: ${{ steps.tags.outputs.sha }}
-        severity: CRITICAL
-        ignore-unfixed: true
-        exit-code: '1'
+        image: ${{ steps.tags.outputs.sha }}
+        severity-cutoff: critical
+        only-fixed: 'true'
+        fail-build: 'true'
+        output-format: table
 
     - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
       with:
