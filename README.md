@@ -13,7 +13,7 @@ Pin them by commit SHA:
 
 | Action | What it does |
 |---|---|
-| `publish-image` | Builds an image once, scans it with Trivy (critical, fixable findings fail), pushes it to GHCR as `:sha-<commit>` and `:<version>`, returns its digest. Needs `packages: write` |
+| `publish-image` | Builds an image once, scans it with [Grype](https://github.com/anchore/grype) (critical, fixable findings fail), pushes it to GHCR as `:sha-<commit>` and `:<version>`, returns its digest. Needs `packages: write` |
 | `release-bot-token` | Signs in to Vaultic with the job's GitHub OIDC token, reads a GitHub App's client ID and private key, and returns an installation token limited to the repositories given, plus the App bot's git name and email. Needs `id-token: write` and a Vaultic trust rule that matches the calling repository |
 | `promote` | Sets an app's image digests in a `kustomization.yaml` of the GitOps repository and opens a pull request. With `merge: 'true'` it waits for the pull request's checks and merges it; otherwise a human merges it |
 
